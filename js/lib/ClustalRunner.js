@@ -428,7 +428,7 @@ ClustalRunner.prototype.setupSequenceRenderer = function(renderer) {
         rendered_bits.slice(-1)[0].layer = controller_name;
         var idxs = ["*",":","."," "].reverse();
         for (var i = 0 ; i < alignments.length; i++ ) {
-            rendered_bits.push(renderer.getAA(i+1,controller_name).addBoxOverlay(controller_name,1,idxs.indexOf(alignments[i])/4,{"merge" : true}));
+            rendered_bits.push(renderer.getAA(i+1,controller_name).addBoxOverlay(controller_name,1,idxs.indexOf(alignments[i])/4,{"merge" : true, "fill" : "light-dark(#000000, var(--text-color, #e6e3ec))"}));
             rendered_bits.slice(-1)[0].layer = controller_name;
         }
         for (var i = 0 ; i < aligned.length; i++) {
