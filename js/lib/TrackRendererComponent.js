@@ -34,22 +34,33 @@ let get_renderer_sequence = (renderer,accession) => {
   });
 };
 
+// Draws the icon for one glycan structure into the viewer's defs, once per
+// viewer canvas. Its id is '#sugarrendered_' + the sequence exactly as given -
+// the same string a renderer script puts in a marker's content (see GLYCANS
+// in ccg-shared-elements's msdata.packed.renderer.js). Not lowercased: the
+// sequence has to be in glycan.js's capitalisation to parse into the right
+// residues anyway ("glcnac" is an unknown residue, not GlcNAc).
+//
+// Returns a promise that settles once the icon has its final viewBox and
+// anchors, so callers can wait before drawing markers that size themselves
+// from it (getIconSize in SVGCanvas.js).
 let ensure_sugar_icon = (renderer,sequence) => {
   const icon_prefix = 'sugarrendered';
-  if ( renderer._container_canvas.getElementById(`${icon_prefix}_`+sequence.toLowerCase()) ) {
-    return;
+  let existing = renderer._container_canvas.getElementById(`${icon_prefix}_`+sequence);
+  if ( existing ) {
+    return existing._icon_ready || Promise.resolve();
   }
   let defs_block = renderer._container_canvas.getElementById('defs_sugar');
   SugarAwareLayoutFishEye.LINKS = false;
   let sugar_renderer = new SVGRenderer(defs_block,SugarAwareLayoutFishEye);
   let sug = new IupacSugar();
   sug.sequence = sequence;
-  sugar_renderer.element.canvas.setAttribute('id',`${icon_prefix}_`+sequence.toLowerCase());
+  sugar_renderer.element.canvas.setAttribute('id',`${icon_prefix}_`+sequence);
   sugar_renderer.addSugar(sug);
   sugar_renderer.icon_prefix = 'sugar';
-  sugar_renderer.refresh().then( () => {
+  let ready = sugar_renderer.refresh().then( () => {
     let a_use = document.createElementNS('http://www.w3.org/2000/svg','use');
-    a_use.setAttributeNS('http://www.w3.org/1999/xlink','href',`#${icon_prefix}_`+sequence.toLowerCase());
+    a_use.setAttributeNS('http://www.w3.org/1999/xlink','href',`#${icon_prefix}_`+sequence);
     a_use.style.visibility = 'hidden';
     renderer._container_canvas.appendChild(a_use);
     sugar_renderer.element.canvas.getBBox = () => {
@@ -92,6 +103,24 @@ let ensure_sugar_icon = (renderer,sequence) => {
       }
     }
   });
+  sugar_renderer.element.canvas._icon_ready = ready;
+  return ready;
+};
+
+// Icons for every structure a renderer script declares (its GLYCANS), drawn
+// before its markers are. One bad sequence is logged and skipped, not allowed
+// to block the whole track - its markers show the "?" placeholder.
+// Cost: one glycan.js layout per structure per viewer, the first time only;
+// later renders find the icon already in the defs.
+let prepare_icons = (renderer,glycans) => {
+  if ( ! renderer._container_canvas ) {
+    return Promise.resolve();
+  }
+  return Promise.all((glycans || []).map( sequence => {
+    return Promise.resolve()
+      .then( () => ensure_sugar_icon(renderer,sequence) )
+      .catch( err => console.warn(`Could not draw icon for ${sequence}`, err) );
+  }));
 };
 
 const uuidv4 = function() {
@@ -119,31 +148,6 @@ let apply_rendering = function(renderer,default_track,objects) {
   if ( ! renderer._container_canvas) {
     return;
   }
-  ensure_sugar_icon(renderer,'NeuAc(a2-3)Gal(b1-3)GalNAc');
-  ensure_sugar_icon(renderer,'GalNAc');
-  ensure_sugar_icon(renderer,'GlcNAc');
-  ensure_sugar_icon(renderer,'Fuc');
-  ensure_sugar_icon(renderer,'Man');
-  ensure_sugar_icon(renderer,'Xyl');
-  ensure_sugar_icon(renderer,'Gal(b1-3)GalNAc');
-  ensure_sugar_icon(renderer,'Gal(b1-3)[GlcNAc(b1-6)]GalNAc');
-  ensure_sugar_icon(renderer,'GlcNAc(b1-3)[GlcNAc(b1-6)]GalNAc');
-  ensure_sugar_icon(renderer,'GlcNAc(b1-3)GalNAc');
-  // O-glycan core 4 (see msdata.packed.renderer.js's HexNAc>=3 heuristic in
-  // renderSite) - missing from this list same as the GAG-linker classes
-  // below were, hence the "Missing icon" placeholder fallback for it.
-  ensure_sugar_icon(renderer,'GlcNAc(b1-3)[GalNAc(b1-6)]GalNAc');
-  ensure_sugar_icon(renderer,'Man(a1-3)[Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc');
-  ensure_sugar_icon(renderer,'GlcNAc(b1-2)Man(a1-3)[Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc');
-  ensure_sugar_icon(renderer,'Man(a1-2)Man(a1-3)[Man(a1-3)[Man(a1-6)]Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc');
-  // GAG-linker classes (see ccg-data-schemas/glycan-classes.json GAG/CS/HS/KS,
-  // and the matching GAG_LINKER_STRUCTURES/KS_STRUCTURE in
-  // ccg-shared-elements's static/msdata.packed.renderer.js) - these have no
-  // other caller to pre-render them from, so they're listed here too.
-  ensure_sugar_icon(renderer,'GalNAc(b1-4)GlcA(b1-3)Gal(b1-3)Gal(b1-4)Xyl');
-  ensure_sugar_icon(renderer,'GlcNAc(b1-4)GlcA(b1-3)Gal(b1-3)Gal(b1-4)Xyl');
-  ensure_sugar_icon(renderer,'HexNAc(b1-4)GlcA(b1-3)Gal(b1-3)Gal(b1-4)Xyl');
-  ensure_sugar_icon(renderer,'{HSO3(u1-6)GlcNAc(b1-3)[HSO3(u1-6)]Gal(b1-4)@y3a}n');
 
   if ( Array.isArray(objects) ) {
     var temp_objects = {}
@@ -206,11 +210,21 @@ let apply_rendering = function(renderer,default_track,objects) {
   }
 };
 
+// A native renderer function declares its structures as a `glycans`
+// property on the function (same meaning as GLYCANS in a script file).
 let do_native_rendering = async function(renderer,func,data,default_track) {
   let sequence = await this.getSequence(renderer);
-  return apply_rendering.bind(this,renderer,default_track)( func(sequence,data,default_track) );
+  this.glycans = func.glycans || [];
+  let objects = func(sequence,data,default_track);
+  await prepare_icons(renderer,this.glycans);
+  return apply_rendering.call(this,renderer,default_track,objects);
 };
 
+// A renderer script (fetched from `src`) is run in a JSandbox worker. Besides
+// renderData, it can declare a top-level GLYCANS array: every glycan
+// structure its markers can reference as '#sugarrendered_<sequence>'. It's
+// read back here, exposed as this.glycans (ccg-summary-protviewer uses it),
+// and each icon is drawn before the markers that use it.
 let do_rendering = function(renderer,script,data,default_track) {
   if ( ! script ) {
     return;
@@ -223,10 +237,19 @@ let do_rendering = function(renderer,script,data,default_track) {
   this.getSequence(renderer)
   .then( sequence => {
     SANDBOX.eval(script, () => {
-      SANDBOX.eval({ 'data' : 'renderData(input.sequence,input.data,input.acc,input.track)',
-                  'input' : { 'sequence' : sequence, 'data' : data, 'track' : default_track },
+      SANDBOX.eval({ 'data' : 'typeof GLYCANS === "undefined" ? [] : GLYCANS',
                   'onerror': message => { throw new Error(message) },
-                  'callback' : apply_rendering.bind(this,renderer,default_track)
+                  'callback' : glycans => {
+        this.glycans = glycans || [];
+        SANDBOX.eval({ 'data' : 'renderData(input.sequence,input.data,input.acc,input.track)',
+                    'input' : { 'sequence' : sequence, 'data' : data, 'track' : default_track },
+                    'onerror': message => { throw new Error(message) },
+                    'callback' : objects => {
+          prepare_icons(renderer,this.glycans)
+            .then( () => apply_rendering.call(this,renderer,default_track,objects) );
+        }
+                   });
+      }
                  });
     });
   });
